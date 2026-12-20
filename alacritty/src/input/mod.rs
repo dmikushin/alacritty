@@ -88,6 +88,7 @@ pub trait ActionContext<T: EventListener> {
     fn toggle_selection(&mut self, _ty: SelectionType, _point: Point, _side: Side) {}
     fn update_selection(&mut self, _point: Point, _side: Side) {}
     fn clear_selection(&mut self) {}
+    fn thaw_terminal(&mut self) {}
     fn selection_is_empty(&self) -> bool;
     fn mouse_mut(&mut self) -> &mut Mouse;
     fn mouse(&self) -> &Mouse;
@@ -651,6 +652,9 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
             let point = self.ctx.mouse().point(&self.ctx.size_info(), display_offset);
 
             if let MouseButton::Left = button {
+                // Freeze the terminal before the selection is created, so no PTY output can
+                // alter it until the button is released.
+                self.ctx.terminal_mut().frozen = true;
                 self.on_left_click(point)
             }
         }
@@ -853,6 +857,7 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
         }
 
         let touch_purpose = self.ctx.touch_purpose();
+        let select_aborted = matches!(touch_purpose, TouchPurpose::Select(_));
         *touch_purpose = match mem::take(touch_purpose) {
             TouchPurpose::None => TouchPurpose::Tap(touch),
             TouchPurpose::Tap(start) => TouchPurpose::Zoom(TouchZoom::new((start, touch))),
@@ -876,6 +881,11 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
                 TouchPurpose::Invalid(slots)
             },
         };
+
+        // Release simulated LMB of the selection aborted by another touch, like its touch end.
+        if select_aborted {
+            self.mouse_input(ElementState::Released, MouseButton::Left);
+        }
     }
 
     /// Handle touch input movement.
@@ -986,6 +996,12 @@ impl<T: EventListener, A: ActionContext<T>> Processor<T, A> {
     }
 
     pub fn mouse_input(&mut self, state: ElementState, button: MouseButton) {
+        // Thaw the terminal frozen by left click selection before anything else, so that no
+        // path through the release handling can leave it frozen.
+        if (button, state) == (MouseButton::Left, ElementState::Released) {
+            self.ctx.thaw_terminal();
+        }
+
         match button {
             MouseButton::Left => self.ctx.mouse_mut().left_button_state = state,
             MouseButton::Middle => self.ctx.mouse_mut().middle_button_state = state,
@@ -1339,6 +1355,10 @@ mod tests {
                 } = event
                 {
                     processor.mouse_input(state, button);
+
+                    // A left click selection freezes the terminal until the button release.
+                    let selecting = (button, state) == (MouseButton::Left, ElementState::Pressed);
+                    assert_eq!(processor.ctx.terminal.frozen, selecting);
                 };
 
                 assert_eq!(processor.ctx.mouse.click_state, $end_state);

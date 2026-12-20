@@ -35,7 +35,7 @@ use winit::raw_window_handle::HasDisplayHandle;
 use winit::window::WindowId;
 
 use alacritty_terminal::event::{Event as TerminalEvent, EventListener, Notify};
-use alacritty_terminal::event_loop::Notifier;
+use alacritty_terminal::event_loop::{Msg, Notifier};
 use alacritty_terminal::grid::{BidirectionalIterator, Dimensions, Scroll};
 use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
@@ -660,8 +660,8 @@ impl Default for InlineSearchState {
     }
 }
 
-pub struct ActionContext<'a, N, T> {
-    pub notifier: &'a mut N,
+pub struct ActionContext<'a, T> {
+    pub notifier: &'a mut Notifier,
     pub terminal: &'a mut Term<T>,
     pub clipboard: &'a mut Clipboard,
     pub mouse: &'a mut Mouse,
@@ -687,7 +687,7 @@ pub struct ActionContext<'a, N, T> {
     pub shell_pid: u32,
 }
 
-impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionContext<'a, N, T> {
+impl<'a, T: EventListener> input::ActionContext<T> for ActionContext<'a, T> {
     #[inline]
     fn write_to_pty<B: Into<Cow<'static, [u8]>>>(&self, val: B) {
         self.notifier.notify(val);
@@ -762,6 +762,12 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
         let selection = self.terminal.selection.take();
         // Mark the terminal as dirty when selection wasn't empty.
         *self.dirty |= selection.is_some_and(|s| !s.is_empty());
+    }
+
+    fn thaw_terminal(&mut self) {
+        if mem::take(&mut self.terminal.frozen) {
+            let _ = self.notifier.0.send(Msg::Thaw);
+        }
     }
 
     fn update_selection(&mut self, mut point: Point, side: Side) {
@@ -1499,7 +1505,7 @@ impl<'a, N: Notify + 'a, T: EventListener> input::ActionContext<T> for ActionCon
     }
 }
 
-impl<'a, N: Notify + 'a, T: EventListener> ActionContext<'a, N, T> {
+impl<'a, T: EventListener> ActionContext<'a, T> {
     fn update_search(&mut self) {
         let regex = match self.search_state.regex() {
             Some(regex) => regex,
@@ -1836,7 +1842,7 @@ pub struct AccumulatedScroll {
     pub y: f64,
 }
 
-impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
+impl input::Processor<EventProxy, ActionContext<'_, EventProxy>> {
     /// Handle events from winit.
     pub fn handle_event(&mut self, event: WinitEvent<Event>) {
         match event {
@@ -1984,6 +1990,12 @@ impl input::Processor<EventProxy, ActionContext<'_, Notifier, EventProxy>> {
                     WindowEvent::Touch(touch) => self.touch(touch),
                     WindowEvent::Focused(is_focused) => {
                         self.ctx.terminal.is_focused = is_focused;
+
+                        // Never leave the terminal frozen when the button release is not
+                        // delivered to an unfocused window.
+                        if !is_focused {
+                            self.ctx.thaw_terminal();
+                        }
 
                         // When the unfocused hollow is used we must redraw on focus change.
                         if self.ctx.config.cursor.unfocused_hollow {

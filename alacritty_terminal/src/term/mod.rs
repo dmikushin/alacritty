@@ -274,6 +274,16 @@ pub struct Term<T> {
 
     pub selection: Option<Selection>,
 
+    /// Stop applying PTY output to the terminal.
+    ///
+    /// While set, the PTY event loop leaves all output unparsed, so neither the grid nor the
+    /// selection can change underneath the user, e.g. while a mouse selection is being dragged.
+    /// Checked under the terminal lock, so no byte is parsed once it was set. After clearing
+    /// it, [`Msg::Thaw`] must be sent to resume processing of the held output.
+    ///
+    /// [`Msg::Thaw`]: crate::event_loop::Msg::Thaw
+    pub frozen: bool,
+
     /// Currently active grid.
     ///
     /// Tracks the screen buffer currently in use. While the alternate screen buffer is active,
@@ -439,6 +449,7 @@ impl<T> Term<T> {
             title_stack: Default::default(),
             is_focused: Default::default(),
             selection: Default::default(),
+            frozen: Default::default(),
             title: Default::default(),
             mode: Default::default(),
         }
